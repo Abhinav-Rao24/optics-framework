@@ -120,3 +120,73 @@ class TestAssertText:
     def test_text_the_driver_cannot_read(self, verifier):
         expect_failure(lambda: verifier(Node("State", SUBMIT, readable=False)).assert_text("State", "DELHI", timeout="0"),
               Code.E0201, "'State' is not on the screen.")
+
+
+class TestVerifyVoiceResponse:
+    PAID = "Your payment has been completed successfully"
+
+    @pytest.mark.parametrize(
+        ("heard", "match"),
+        [
+            ("your payment has been completed successfully", "exact"),
+            ("Your payment has been completed successfully.", "exact"),
+            ("  YOUR   payment, has been completed -- successfully!  ", "exact"),
+            ("Hello. Your payment has been completed successfully. Goodbye.", "contains"),
+        ],
+    )
+    def test_the_expected_words_heard(self, verifier, heard, match):
+        assert verifier().verify_voice_response(self.PAID, match, transcript=heard) is True
+
+    @pytest.mark.parametrize(
+        ("heard", "match", "message"),
+        [
+            ("Your payment has failed", "contains",
+             f"Expected the voice response to contain '{PAID}', but heard 'Your payment has failed'."),
+            ("Hello. Your payment has been completed successfully.", "exact",
+             f"Expected the voice response to be '{PAID}', but heard 'Hello. Your payment has been completed successfully.'."),
+            ("", "contains", f"Expected the voice response to contain '{PAID}', but heard no speech."),
+            ("... !", "exact", f"Expected the voice response to be '{PAID}', but heard no speech."),
+        ],
+    )
+    def test_a_different_or_missing_response_fails_with_both_texts(self, verifier, heard, match, message):
+        expect_failure(lambda: verifier().verify_voice_response(self.PAID, match, transcript=heard), Code.E0401, message)
+
+    def test_contains_matches_whole_words_only(self, verifier):
+        expect_failure(lambda: verifier().verify_voice_response("pay", transcript="Your payment is done"), Code.E0401,
+                       "Expected the voice response to contain 'pay', but heard 'Your payment is done'.")
+
+    def test_the_transcript_comes_from_the_session_source_when_none_is_passed(self, verifier):
+        check = verifier()
+        check.transcript_source = lambda: "Your payment has been completed successfully."
+        assert check.verify_voice_response(self.PAID) is True
+        check.transcript_source = lambda: ""
+        expect_failure(lambda: check.verify_voice_response(self.PAID), Code.E0401,
+                       f"Expected the voice response to contain '{self.PAID}', but heard no speech.")
+
+    def test_a_transcript_passed_wins_over_the_source(self, verifier):
+        check = verifier()
+        check.transcript_source = lambda: "something else"
+        assert check.verify_voice_response(self.PAID, transcript=self.PAID) is True
+
+    def test_no_transcript_and_no_source_says_so(self, verifier):
+        expect_failure(lambda: verifier().verify_voice_response(self.PAID), Code.E0401,
+                       "There is no voice response to check: pass transcript=<text> or set a transcript source on the session.")
+
+    def test_a_transcript_or_expected_text_can_be_a_variable(self, tmp_path):
+        keywords = phone_keywords(Phone([]), tmp_path, modules={"say": [("Verify Voice Response", ["${want}", "match_type=exact", "transcript=${spoken}"])]})
+        keywords.flow_control.session.elements.add_element("spoken", "Payment done")
+        keywords.flow_control.session.elements.add_element("want", "payment DONE")
+        assert keywords.flow_control.execute_module("say") == [True]
+
+    @pytest.mark.parametrize("expected", ["", "  ", "?!"])
+    def test_expected_text_with_no_words_is_refused(self, verifier, expected):
+        expect_failure(lambda: verifier().verify_voice_response(expected, transcript="hi"), Code.E0403,
+                       "expected_text has no words to listen for.")
+
+    def test_an_unknown_match_type_is_refused(self, verifier):
+        expect_failure(lambda: verifier().verify_voice_response("hi", "fuzzy", transcript="hi"), Code.E0403,
+                       "match_type 'fuzzy' is not one of contains, exact.")
+
+    def test_it_runs_as_a_step_with_its_params(self, tmp_path):
+        keywords = phone_keywords(Phone([]), tmp_path, modules={"say": [("Verify Voice Response", ["Payment done", "match_type=exact", "transcript=payment done."])]})
+        assert keywords.flow_control.execute_module("say") == [True]
