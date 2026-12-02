@@ -1,3 +1,4 @@
+import re
 import time
 from typing import Callable, Optional, Any, List, Tuple
 
@@ -16,10 +17,20 @@ from optics_framework.common.session_liveness import raise_if_session_dead
 _POPUP_ENDS = (*POPUP_STOPS, Code.E0601)
 _GONE_POLL_S = 0.5
 
+# What a verify_voice_response check can read the heard speech from: a call that returns its transcript.
+TranscriptSource = Callable[[], str]
+_VOICE_MATCHES = ("contains", "exact")
+_NOT_A_WORD = re.compile(r"[^\w\s]|_")
+
 
 def _one_line_ending(text: str) -> str:
     """A Windows field reports CRLF where a suite writes \\n."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _spoken_words(text: str) -> str:
+    """Speech to text carries no case or punctuation, so compare only the words, one space apart."""
+    return " ".join(_NOT_A_WORD.sub(" ", text).casefold().split())
 
 
 def _is_miss(error: OpticsError) -> bool:
@@ -54,6 +65,8 @@ class Verifier:
         self.capture_output_dir = builder.session_config.capture_dir
         self.session = builder.session
         self._popup_step: Callable[..., Any] = lambda keyword, element, look, begin=True: look()
+        # Set to a call that returns what the device just said; verify_voice_response reads it when no transcript is passed.
+        self.transcript_source: Optional[TranscriptSource] = None
 
     def validate_element(
         self,
@@ -256,6 +269,49 @@ class Verifier:
         if event_name:
             self.event_sdk.capture_event(event_name)
         return True
+
+    def verify_voice_response(
+        self,
+        expected_text: str,
+        match_type: str = "contains",
+        transcript: Optional[str] = None,
+        event_name: Optional[str] = None,
+    ) -> bool:
+        """
+        Checks that what a device said holds the expected words, failing the step with both texts when it does not.
+
+        Case, punctuation and extra spaces are ignored on both sides, since speech to text writes plain words.
+        The heard text is ``transcript`` (a text or a ``${variable}``); without it, the session's
+        ``transcript_source`` is called.
+
+        :param expected_text: The words to expect.
+        :param match_type: ``contains`` (the expected words appear in what was heard) or ``exact`` (they are all of it).
+        :param transcript: The text that was heard. Optional when the session has a transcript source.
+        :param event_name: The name of the event associated with the check, if any.
+        :return: True when the expected words were heard; otherwise the step fails.
+        """
+        match = str(match_type).strip().lower()
+        if match not in _VOICE_MATCHES:
+            raise OpticsError(Code.E0403, message=f"match_type '{match_type}' is not one of {', '.join(_VOICE_MATCHES)}.")
+        expected = self._resolve_param(str(expected_text)).strip()
+        if not _spoken_words(expected):
+            raise OpticsError(Code.E0403, message="expected_text has no words to listen for.")
+        heard = self._heard_text(transcript)
+        words, wanted = _spoken_words(heard), _spoken_words(expected)
+        if (words != wanted) if match == "exact" else (f" {wanted} " not in f" {words} "):
+            heard_note = f"heard '{heard.strip()}'" if words else "heard no speech"
+            raise OpticsError(Code.E0401, message=mask_secrets(f"Expected the voice response to {'be' if match == 'exact' else 'contain'} '{expected}', but {heard_note}."))
+        if event_name:
+            self.event_sdk.capture_event(event_name)
+        return True
+
+    def _heard_text(self, transcript: Optional[str]) -> str:
+        if transcript is not None:
+            return self._resolve_param(str(transcript))
+        if self.transcript_source is None:
+            raise OpticsError(
+                Code.E0401, message="There is no voice response to check: pass transcript=<text> or set a transcript source on the session.")
+        return str(self.transcript_source() or "")
 
     def assert_presence(self, elements: str, timeout_str: str = "30", rule: str = 'any', event_name: Optional[str] = None, fail: bool | str = True) -> bool:
         """
