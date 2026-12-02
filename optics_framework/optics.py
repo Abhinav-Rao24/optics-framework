@@ -1199,6 +1199,25 @@ class Optics:
             event_name=cast(Optional[str], event_name),
         )
 
+    @keyword("Verify Voice Response")
+    @fallback_params
+    def verify_voice_response(
+        self,
+        expected_text: fallback_str,
+        match_type: fallback_str = "contains",
+        transcript: Optional[fallback_str] = None,
+        event_name: Optional[fallback_str] = None,
+    ) -> bool:
+        """Check that what a device said holds the expected words; the heard text is the transcript or the session's transcript source."""
+        if not self.verifier:
+            raise ValueError(INVALID_SETUP)
+        return self.verifier.verify_voice_response(
+            expected_text=cast(str, expected_text),
+            match_type=cast(str, match_type),
+            transcript=cast(Optional[str], transcript),
+            event_name=cast(Optional[str], event_name),
+        )
+
     @keyword("Is Element")
     @fallback_params
     def is_element(
